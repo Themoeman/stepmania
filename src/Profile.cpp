@@ -48,8 +48,17 @@ const RString EDIT_COURSES_SUBDIR  = "EditCourses/";
 const RString RIVAL_SUBDIR         = "Rivals/";
 const RString SONGS_SUBDIR         = "Songs/";
 
+/** @brief Per-machine stats files are named "Stats-<machine id>.xml" (or .xml.gz). */
+const RString STATS_PER_MACHINE_BEGIN = "Stats-";
+
 ThemeMetric<bool> SHOW_COIN_DATA( "Profile", "ShowCoinData" );
 static Preference<bool> g_bProfileDataCompress( "ProfileDataCompress", false );
+/* Write one stats file per machine and combine them on load, so a profile
+ * folder can be synced between computers.  See Profile.h. */
+static Preference<bool> g_bProfileStatsPerMachine( "ProfileStatsPerMachine", false );
+/* Name used for this machine's stats file.  Empty means the machine
+ * profile's GUID.  Every synced computer must use a different value. */
+static Preference<RString> g_sProfileStatsMachineId( "ProfileStatsMachineId", "" );
 static ThemeMetric<RString> UNLOCK_AUTH_STRING( "Profile", "UnlockAuthString" );
 #define GUID_SIZE_BYTES 8
 
@@ -1009,6 +1018,8 @@ void Profile::swap(Profile& other)
 	}
 	SWAP_STR_MEMBER(m_vScreenshots);
 	SWAP_STR_MEMBER(m_mapDayToCaloriesBurned);
+	SWAP_GENERAL(m_pOtherMachinesStats);
+	SWAP_GENERAL(m_bPerMachineStatsUnreadable);
 #undef SWAP_STR_MEMBER
 #undef SWAP_GENERAL
 #undef SWAP_ARRAY
@@ -1118,13 +1129,16 @@ void Profile::HandleStatsPrefixChange(RString dir, bool require_signature)
 	float total_calories_burned= m_fTotalCaloriesBurned;
 	LuaTable user_table= m_UserTable;
 	bool need_to_create_file= false;
-	if(IsAFile(dir + PROFILEMAN->GetStatsPrefix() + STATS_XML))
+	if(StatsFilesExist(dir))
 	{
 		LoadAllFromDir(dir, require_signature);
 	}
 	else
 	{
 		ClearStats();
+		// Nothing from other machines under this prefix yet either.
+		m_pOtherMachinesStats.reset();
+		m_bPerMachineStatsUnreadable= false;
 		need_to_create_file= true;
 	}
 	m_sDisplayName= display_name;
@@ -1230,22 +1244,10 @@ void Profile::LoadSongsFromDir(RString const& dir, ProfileSlot prof_slot)
 	}
 }
 
-ProfileLoadResult Profile::LoadStatsFromDir(RString dir, bool require_signature)
+/* Opens a stats file (plain or gzipped, going by the name) and parses it. */
+static ProfileLoadResult ReadStatsXmlFile(const RString& fn, bool check_size, XNode& xml)
 {
-	dir= dir + PROFILEMAN->GetStatsPrefix();
-	// Check for the existance of stats.xml
-	RString fn = dir + STATS_XML;
-	bool compressed = false;
-	if(!IsAFile(fn))
-	{
-		// Check for the existance of stats.xml.gz
-		fn = dir + STATS_XML_GZ;
-		compressed = true;
-		if(!IsAFile(fn))
-		{
-			return ProfileLoadResult_FailedNoProfile;
-		}
-	}
+	const bool compressed = fn.Right(3) == ".gz";
 
 	int iError;
 	std::unique_ptr<RageFileBasic> pFile(FILEMAN->Open(fn, RageFile::READ, iError));
@@ -1270,13 +1272,44 @@ ProfileLoadResult Profile::LoadStatsFromDir(RString dir, bool require_signature)
 	}
 
 	// Don't load unreasonably large stats.xml files.
-	if(!IsMachine())	// only check stats coming from the player
+	if(check_size)
 	{
 		int iBytes = pFile->GetFileSize();
 		if(iBytes > MAX_PLAYER_STATS_XML_SIZE_BYTES)
 		{
 			LuaHelpers::ReportScriptErrorFmt("The file '%s' is unreasonably large.  It won't be loaded.", fn.c_str());
 			return ProfileLoadResult_FailedTampered;
+		}
+	}
+
+	LOG->Trace("Loading %s", fn.c_str());
+	if(!XmlFileUtil::LoadFromFileShowErrors(xml, *pFile.get()))
+		return ProfileLoadResult_FailedTampered;
+	LOG->Trace("Done.");
+	return ProfileLoadResult_Success;
+}
+
+ProfileLoadResult Profile::LoadStatsFromDir(RString dir, bool require_signature)
+{
+	m_pOtherMachinesStats.reset();
+	m_bPerMachineStatsUnreadable= false;
+	if(UsesPerMachineStats())
+	{
+		// Per-machine files are written by different computers, so the single
+		// "don't share" signature can't cover them.  Signing is skipped.
+		return LoadPerMachineStatsFromDir(dir);
+	}
+
+	dir= dir + PROFILEMAN->GetStatsPrefix();
+	// Check for the existance of stats.xml
+	RString fn = dir + STATS_XML;
+	if(!IsAFile(fn))
+	{
+		// Check for the existance of stats.xml.gz
+		fn = dir + STATS_XML_GZ;
+		if(!IsAFile(fn))
+		{
+			return ProfileLoadResult_FailedNoProfile;
 		}
 	}
 
@@ -1304,13 +1337,319 @@ ProfileLoadResult Profile::LoadStatsFromDir(RString dir, bool require_signature)
 		LOG->Trace("Done.");
 	}
 
-	LOG->Trace("Loading %s", fn.c_str());
 	XNode xml;
-	if(!XmlFileUtil::LoadFromFileShowErrors(xml, *pFile.get()))
-		return ProfileLoadResult_FailedTampered;
-	LOG->Trace("Done.");
+	// Only check the size of stats coming from the player.
+	ProfileLoadResult read_result= ReadStatsXmlFile(fn, !IsMachine(), xml);
+	if(read_result != ProfileLoadResult_Success)
+		return read_result;
 
 	return LoadStatsXmlFromNode(&xml);
+}
+
+// Per-machine stats sync.  See the comment in Profile.h.
+
+bool Profile::UsesPerMachineStats() const
+{
+	return g_bProfileStatsPerMachine.Get() && !IsMachine();
+}
+
+RString Profile::GetPerMachineStatsId()
+{
+	RString id= g_sProfileStatsMachineId.Get();
+	if(id.empty() && PROFILEMAN != nullptr && PROFILEMAN->GetMachineProfile() != nullptr)
+	{
+		id= PROFILEMAN->GetMachineProfile()->m_sGuid;
+	}
+	// It goes into a file name, so keep it to safe characters.
+	RString safe;
+	for(char c : id)
+	{
+		if(isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')
+		{
+			safe+= c;
+		}
+	}
+	return safe.empty() ? RString("unknown") : safe;
+}
+
+bool Profile::StatsFilesExist(RString dir)
+{
+	dir= dir + PROFILEMAN->GetStatsPrefix();
+	if(IsAFile(dir + STATS_XML) || IsAFile(dir + STATS_XML_GZ))
+	{
+		return true;
+	}
+	std::vector<RString> files;
+	GetDirListing(dir + STATS_PER_MACHINE_BEGIN + "*.xml", files);
+	GetDirListing(dir + STATS_PER_MACHINE_BEGIN + "*.xml.gz", files);
+	return !files.empty();
+}
+
+// Combines a list's play count and scores, or with sign < 0 takes the other
+// list's play count back out.  Scores are never taken out: merging them is
+// already safe to repeat because duplicates are removed.
+static void CombineHighScoreList(HighScoreList& mine, const HighScoreList& other,
+	int sign, bool is_machine)
+{
+	if(sign < 0)
+	{
+		mine.SubtractPlayCount(other);
+		return;
+	}
+	// Lower Grade values are better grades.
+	Grade best= std::min(mine.HighGrade, other.HighGrade);
+	HighScoreList copy= other;
+	mine.MergeFromOtherHSL(copy, is_machine);
+	mine.HighGrade= best;
+}
+
+void Profile::CombineStatsFrom(const Profile& other, int sign)
+{
+	ASSERT(sign == 1 || sign == -1);
+#define COMBINE_FIELD(field_name) field_name+= sign * other.field_name;
+	COMBINE_FIELD(m_iTotalSessions);
+	COMBINE_FIELD(m_iTotalSessionSeconds);
+	COMBINE_FIELD(m_iTotalGameplaySeconds);
+	COMBINE_FIELD(m_fTotalCaloriesBurned);
+	COMBINE_FIELD(m_iTotalDancePoints);
+	COMBINE_FIELD(m_iNumExtraStagesPassed);
+	COMBINE_FIELD(m_iNumExtraStagesFailed);
+	COMBINE_FIELD(m_iNumToasties);
+	COMBINE_FIELD(m_iTotalTapsAndHolds);
+	COMBINE_FIELD(m_iTotalJumps);
+	COMBINE_FIELD(m_iTotalHolds);
+	COMBINE_FIELD(m_iTotalRolls);
+	COMBINE_FIELD(m_iTotalMines);
+	COMBINE_FIELD(m_iTotalHands);
+	COMBINE_FIELD(m_iTotalLifts);
+	FOREACH_ENUM(PlayMode, i)
+	{
+		COMBINE_FIELD(m_iNumSongsPlayedByPlayMode[i]);
+		COMBINE_FIELD(m_iNumStagesPassedByPlayMode[i]);
+	}
+	FOREACH_ENUM(Difficulty, i)
+	{
+		COMBINE_FIELD(m_iNumSongsPlayedByDifficulty[i]);
+	}
+	for(int i= 0; i < MAX_METER+1; ++i)
+	{
+		COMBINE_FIELD(m_iNumSongsPlayedByMeter[i]);
+	}
+	COMBINE_FIELD(m_iNumTotalSongsPlayed);
+	FOREACH_ENUM(Grade, i)
+	{
+		COMBINE_FIELD(m_iNumStagesPassedByGrade[i]);
+	}
+#undef COMBINE_FIELD
+
+	for(std::pair<StyleID const, int> const& style : other.m_iNumSongsPlayedByStyle)
+	{
+		m_iNumSongsPlayedByStyle[style.first]+= sign * style.second;
+	}
+	for(std::pair<DateTime const, Calories> const& day : other.m_mapDayToCaloriesBurned)
+	{
+		m_mapDayToCaloriesBurned[day.first].fCals+= sign * day.second.fCals;
+	}
+
+	const bool is_machine= IsMachine();
+	for(std::pair<SongID const, HighScoresForASong> const& song : other.m_SongHighScores)
+	{
+		HighScoresForASong& mine= m_SongHighScores[song.first];
+		for(std::pair<StepsID const, HighScoresForASteps> const& steps : song.second.m_StepsHighScores)
+		{
+			CombineHighScoreList(mine.m_StepsHighScores[steps.first].hsl,
+				steps.second.hsl, sign, is_machine);
+		}
+	}
+	for(std::pair<CourseID const, HighScoresForACourse> const& course : other.m_CourseHighScores)
+	{
+		HighScoresForACourse& mine= m_CourseHighScores[course.first];
+		for(std::pair<TrailID const, HighScoresForATrail> const& trail : course.second.m_TrailHighScores)
+		{
+			CombineHighScoreList(mine.m_TrailHighScores[trail.first].hsl,
+				trail.second.hsl, sign, is_machine);
+		}
+	}
+	FOREACH_ENUM(StepsType, st)
+	{
+		FOREACH_ENUM(RankingCategory, rc)
+		{
+			CombineHighScoreList(m_CategoryHighScores[st][rc],
+				other.m_CategoryHighScores[st][rc], sign, is_machine);
+		}
+	}
+
+	if(sign > 0)
+	{
+		m_UnlockedEntryIDs.insert(other.m_UnlockedEntryIDs.begin(),
+			other.m_UnlockedEntryIDs.end());
+		// Screenshot entries only; the image files are already in the shared
+		// profile folder.
+		m_vScreenshots.insert(m_vScreenshots.end(),
+			other.m_vScreenshots.begin(), other.m_vScreenshots.end());
+		std::sort(m_vScreenshots.begin(), m_vScreenshots.end());
+		m_vScreenshots.erase(std::unique(m_vScreenshots.begin(), m_vScreenshots.end()),
+			m_vScreenshots.end());
+	}
+}
+
+void Profile::CopyNonCumulativeDataFrom(const Profile& other)
+{
+	m_SortOrder= other.m_SortOrder;
+	m_LastDifficulty= other.m_LastDifficulty;
+	m_LastCourseDifficulty= other.m_LastCourseDifficulty;
+	m_LastStepsType= other.m_LastStepsType;
+	m_lastSong= other.m_lastSong;
+	m_lastCourse= other.m_lastCourse;
+	m_iCurrentCombo= other.m_iCurrentCombo;
+	m_GoalType= other.m_GoalType;
+	m_iGoalCalories= other.m_iGoalCalories;
+	m_iGoalSeconds= other.m_iGoalSeconds;
+	m_sDefaultModifiers= other.m_sDefaultModifiers;
+	m_sLastPlayedMachineGuid= other.m_sLastPlayedMachineGuid;
+	m_LastPlayedDate= other.m_LastPlayedDate;
+	if(other.m_UserTable.IsSet())
+	{
+		m_UserTable= other.m_UserTable;
+	}
+}
+
+// When a per-machine file was saved.  Used to pick the newest file for
+// settings that can't be added up, like the last played song.
+static const RString SYNC_SAVED_AT= "SyncSavedAt";
+
+static RString GetSyncSavedAt(const XNode& xml)
+{
+	RString saved_at;
+	const XNode* general= xml.GetChild("GeneralData");
+	if(general != nullptr)
+	{
+		general->GetChildValue(SYNC_SAVED_AT, saved_at);
+	}
+	return saved_at;
+}
+
+ProfileLoadResult Profile::LoadPerMachineStatsFromDir(RString dir)
+{
+	const RString stats_prefix= PROFILEMAN->GetStatsPrefix();
+	const RString name_begin= stats_prefix + STATS_PER_MACHINE_BEGIN;
+	const RString my_id= GetPerMachineStatsId();
+
+	// A sync tool may have added or changed files since the last listing.
+	FILEMAN->FlushDirCache(dir);
+
+	// Machine id -> file path.  The empty id is the old shared Stats.xml,
+	// which is read as one more contributor and never written again.
+	std::map<RString, RString> files;
+	{
+		std::vector<RString> names;
+		GetDirListing(dir + name_begin + "*.xml", names);
+		GetDirListing(dir + name_begin + "*.xml.gz", names);
+		for(RString const& name : names)
+		{
+			const bool gz= name.Right(3) == ".gz";
+			const std::size_t ext_len= gz ? 7 : 4; // ".xml.gz" or ".xml"
+			if(name.size() <= name_begin.size() + ext_len)
+			{
+				continue;
+			}
+			RString id= name.substr(name_begin.size(),
+				name.size() - name_begin.size() - ext_len);
+			// If both exist for one machine, prefer the current format.
+			if(files.find(id) == files.end() || gz == g_bProfileDataCompress.Get())
+			{
+				files[id]= dir + name;
+			}
+		}
+		if(IsAFile(dir + stats_prefix + STATS_XML))
+		{
+			files[""]= dir + stats_prefix + STATS_XML;
+		}
+		else if(IsAFile(dir + stats_prefix + STATS_XML_GZ))
+		{
+			files[""]= dir + stats_prefix + STATS_XML_GZ;
+		}
+	}
+	if(files.empty())
+	{
+		return ProfileLoadResult_FailedNoProfile;
+	}
+
+	std::shared_ptr<Profile> others= std::make_shared<Profile>();
+	std::unique_ptr<Profile> newest_other;
+	RString newest_other_saved_at;
+	RString own_saved_at;
+	bool loaded_own= false;
+	bool loaded_any= false;
+
+	for(std::pair<RString const, RString> const& file : files)
+	{
+		const bool is_own= file.first == my_id;
+		XNode xml;
+		ProfileLoadResult read_result= ReadStatsXmlFile(file.second, true, xml);
+		if(read_result == ProfileLoadResult_Success && is_own)
+		{
+			read_result= LoadStatsXmlFromNode(&xml);
+		}
+		if(read_result != ProfileLoadResult_Success)
+		{
+			if(is_own)
+			{
+				// Don't carry on: the next save would replace this machine's
+				// history with whatever was played this session.
+				LOG->Warn("Couldn't read this machine's stats file %s.  Stats for this profile won't be saved.",
+					file.second.c_str());
+				m_bPerMachineStatsUnreadable= true;
+				return ProfileLoadResult_FailedTampered;
+			}
+			// Probably mid-sync.  Leaving it out is safe: those plays are
+			// missing from both the totals and what gets subtracted on save.
+			LOG->Warn("Skipping stats file %s, which couldn't be read.", file.second.c_str());
+			continue;
+		}
+
+		loaded_any= true;
+		const RString saved_at= GetSyncSavedAt(xml);
+		if(is_own)
+		{
+			loaded_own= true;
+			own_saved_at= saved_at;
+			continue;
+		}
+
+		std::unique_ptr<Profile> theirs(new Profile);
+		if(theirs->LoadStatsXmlFromNode(&xml) != ProfileLoadResult_Success)
+		{
+			LOG->Warn("Skipping stats file %s, which couldn't be parsed.", file.second.c_str());
+			continue;
+		}
+		others->CombineStatsFrom(*theirs, 1);
+		if(!newest_other || saved_at > newest_other_saved_at)
+		{
+			newest_other= std::move(theirs);
+			newest_other_saved_at= saved_at;
+		}
+	}
+
+	if(!loaded_any)
+	{
+		return ProfileLoadResult_FailedTampered;
+	}
+
+	CombineStatsFrom(*others, 1);
+	if(newest_other)
+	{
+		if(!loaded_own)
+		{
+			m_sGuid= newest_other->m_sGuid;
+		}
+		if(!loaded_own || newest_other_saved_at > own_saved_at)
+		{
+			CopyNonCumulativeDataFrom(*newest_other);
+		}
+	}
+	m_pOtherMachinesStats= others;
+	return ProfileLoadResult_Success;
 }
 
 void Profile::LoadTypeFromDir(RString dir)
@@ -1452,48 +1791,49 @@ XNode *Profile::SaveStatsXmlCreateNode() const
 	return xml;
 }
 
+static bool WriteStatsXmlFile( const XNode *xml, const RString &fn, bool compress )
+{
+	RageFile f;
+	if( !f.Open(fn, RageFile::WRITE) )
+	{
+		LuaHelpers::ReportScriptErrorFmt( "Couldn't open %s for writing: %s", fn.c_str(), f.GetError().c_str() );
+		return false;
+	}
+
+	if( compress )
+	{
+		RageFileObjGzip gzip( &f );
+		gzip.Start();
+		if( !XmlFileUtil::SaveToFile( xml, gzip, "", false ) )
+			return false;
+		return gzip.Finish() != -1;
+	}
+	return XmlFileUtil::SaveToFile( xml, f, "", false );
+}
+
 bool Profile::SaveStatsXmlToDir( RString sDir, bool bSignData ) const
 {
 	LOG->Trace( "SaveStatsXmlToDir: %s", sDir.c_str() );
+	if( UsesPerMachineStats() )
+	{
+		if( bSignData )
+			LOG->Trace( "ProfileStatsPerMachine is on, so stats aren't signed." );
+		return SavePerMachineStatsToDir( sDir );
+	}
+
 	std::unique_ptr<XNode> xml( SaveStatsXmlCreateNode() );
 
 	sDir= sDir + PROFILEMAN->GetStatsPrefix();
 	// Save stats.xml
 	RString fn = sDir + (g_bProfileDataCompress? STATS_XML_GZ:STATS_XML);
 
-	{
-		RString sError;
-		RageFile f;
-		if( !f.Open(fn, RageFile::WRITE) )
-		{
-			LuaHelpers::ReportScriptErrorFmt( "Couldn't open %s for writing: %s", fn.c_str(), f.GetError().c_str() );
-			return false;
-		}
+	if( !WriteStatsXmlFile(xml.get(), fn, g_bProfileDataCompress) )
+		return false;
 
-		if( g_bProfileDataCompress )
-		{
-			RageFileObjGzip gzip( &f );
-			gzip.Start();
-			if( !XmlFileUtil::SaveToFile( xml.get(), gzip, "", false ) )
-				return false;
-
-			if( gzip.Finish() == -1 )
-				return false;
-
-			/* After successfully saving STATS_XML_GZ, remove any stray STATS_XML. */
-			if( FILEMAN->IsAFile(sDir + STATS_XML) )
-				FILEMAN->Remove( sDir + STATS_XML );
-		}
-		else
-		{
-			if( !XmlFileUtil::SaveToFile( xml.get(), f, "", false ) )
-				return false;
-
-			/* After successfully saving STATS_XML, remove any stray STATS_XML_GZ. */
-			if( FILEMAN->IsAFile(sDir + STATS_XML_GZ) )
-				FILEMAN->Remove( sDir + STATS_XML_GZ );
-		}
-	}
+	/* After a successful save, remove the stray file in the other format. */
+	RString sStray = sDir + (g_bProfileDataCompress? STATS_XML:STATS_XML_GZ);
+	if( FILEMAN->IsAFile(sStray) )
+		FILEMAN->Remove( sStray );
 
 	if( bSignData )
 	{
@@ -1505,6 +1845,40 @@ bool Profile::SaveStatsXmlToDir( RString sDir, bool bSignData ) const
 		CryptManager::SignFileToFile(sStatsXmlSigFile, sDontShareFile);
 	}
 
+	return true;
+}
+
+bool Profile::SavePerMachineStatsToDir( RString sDir ) const
+{
+	if( m_bPerMachineStatsUnreadable )
+	{
+		LuaHelpers::ReportScriptErrorFmt( "Not saving stats in %s: this machine's stats file couldn't be read when the profile was loaded.", sDir.c_str() );
+		return false;
+	}
+
+	std::unique_ptr<XNode> xml( SaveStatsXmlCreateNode() );
+	if( m_pOtherMachinesStats )
+	{
+		// Take the other machines' share back out of the totals so this
+		// machine's file only holds what was played here.
+		Profile mine;
+		mine.LoadStatsXmlFromNode( xml.get(), false );
+		mine.CombineStatsFrom( *m_pOtherMachinesStats, -1 );
+		xml.reset( mine.SaveStatsXmlCreateNode() );
+	}
+
+	XNode *general = xml->GetChild( "GeneralData" );
+	if( general != nullptr )
+		general->AppendChild( SYNC_SAVED_AT, DateTime::GetNowDateTime().GetString() );
+
+	const RString sBase = sDir + PROFILEMAN->GetStatsPrefix() + STATS_PER_MACHINE_BEGIN + GetPerMachineStatsId();
+	const RString fn = sBase + (g_bProfileDataCompress? ".xml.gz":".xml");
+	if( !WriteStatsXmlFile(xml.get(), fn, g_bProfileDataCompress) )
+		return false;
+
+	RString sStray = sBase + (g_bProfileDataCompress? ".xml":".xml.gz");
+	if( FILEMAN->IsAFile(sStray) )
+		FILEMAN->Remove( sStray );
 	return true;
 }
 
@@ -2495,7 +2869,13 @@ XNode* Profile::SaveCoinDataCreateNode() const
 
 void Profile::MoveBackupToDir( RString sFromDir, RString sToDir )
 {
-	if( FILEMAN->IsAFile(sFromDir + STATS_XML) &&
+	/* With per-machine stats, the old shared Stats.xml is still read as one
+	 * machine's share and is never rewritten, so it must stay where it is. */
+	if( g_bProfileStatsPerMachine.Get() )
+	{
+		// Skip the stats files.
+	}
+	else if( FILEMAN->IsAFile(sFromDir + STATS_XML) &&
 		FILEMAN->IsAFile(sFromDir+STATS_XML+SIGNATURE_APPEND) )
 	{
 		FILEMAN->Move( sFromDir+STATS_XML,					sToDir+STATS_XML );
