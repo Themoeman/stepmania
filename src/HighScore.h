@@ -139,6 +139,12 @@ public:
 	void ClampSize( bool bIsMachine );
 
 	void MergeFromOtherHSL(HighScoreList& other, bool is_machine);
+	/** @brief Take away the play count of another list.  Used by per-machine
+	 * stats sync to work out how many plays came from this machine. */
+	void SubtractPlayCount( const HighScoreList& other )
+	{
+		iNumTimesPlayed -= other.iNumTimesPlayed;
+	}
 
 	XNode* CreateNode() const;
 	void LoadFromNode( const XNode* pNode );

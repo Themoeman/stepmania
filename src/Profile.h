@@ -15,6 +15,7 @@
 
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -403,6 +404,7 @@ public:
 	void HandleStatsPrefixChange(RString dir, bool require_signature);
 	ProfileLoadResult LoadAllFromDir( RString sDir, bool bRequireSignature );
 	ProfileLoadResult LoadStatsFromDir(RString dir, bool require_signature);
+	ProfileLoadResult LoadPerMachineStatsFromDir(RString dir);
 	void LoadSongsFromDir(RString const& dir, ProfileSlot prof_slot);
 	void LoadTypeFromDir(RString dir);
 	void LoadCustomFunction(RString sDir, PlayerNumber pn);
@@ -420,6 +422,7 @@ public:
 	void SaveTypeToDir(RString dir) const;
 	void SaveEditableDataToDir( RString sDir ) const;
 	bool SaveStatsXmlToDir( RString sDir, bool bSignData ) const;
+	bool SavePerMachineStatsToDir( RString sDir ) const;
 	XNode* SaveStatsXmlCreateNode() const;
 	XNode* SaveGeneralDataCreateNode() const;
 	XNode* SaveSongScoresCreateNode() const;
@@ -434,6 +437,31 @@ public:
 	void SaveMachinePublicKeyToDir( RString sDir ) const;
 
 	static void MoveBackupToDir( RString sFromDir, RString sToDir );
+
+	/* Per-machine stats sync (preference "ProfileStatsPerMachine").
+	 *
+	 * When enabled, each machine writes its own stats file into the profile
+	 * directory ("Stats-<machine id>.xml") and never touches the files
+	 * written by other machines.  On load, all of the files are combined:
+	 * play counters are summed, high scores are merged and de-duplicated,
+	 * and settings like the last played song come from the most recently
+	 * saved file.  This makes it safe to keep LocalProfiles in a folder
+	 * synced between computers (OneDrive, Dropbox, Syncthing...), because
+	 * two machines never write the same file.
+	 *
+	 * m_pOtherMachinesStats holds what every other machine contributed as of
+	 * load time.  On save, that is subtracted from the in-memory totals so
+	 * this machine's file only ever holds this machine's plays. */
+	bool UsesPerMachineStats() const;
+	static bool StatsFilesExist( RString sDir );
+	static RString GetPerMachineStatsId();
+	void CombineStatsFrom( const Profile& other, int sign );
+	void CopyNonCumulativeDataFrom( const Profile& other );
+	std::shared_ptr<Profile> m_pOtherMachinesStats;
+	// Set when this machine's own stats file exists but couldn't be read.
+	// Saving would then overwrite it with incomplete data, so it is refused.
+	bool m_bPerMachineStatsUnreadable = false;
+
 	static RString MakeUniqueFileNameNoExtension( RString sDir, RString sFileNameBeginning );
 	static RString MakeFileNameNoExtension( RString sFileNameBeginning, int iIndex );
 
