@@ -101,6 +101,10 @@ function LoadPlayerStuff(Player)
 		Name = 'SelectedProfileText';
 		InitCommand=cmd(y,160;shadowlength,1;diffuse,color("#FFFFFF");strokecolor,ColorDarkTone(PlayerColor(Player));diffusebottomedge,color("#FFFFFF");zoom,1.25);
 	};
+	t[#t+1] = LoadFont("Common Condensed") .. {
+		Name = 'CaloriesText';
+		InitCommand=cmd(y,190;shadowlength,1;diffuse,color("#FFFFFF");strokecolor,ColorDarkTone(PlayerColor(Player));zoom,0.75;maxwidth,360);
+	};
 
 	return t;
 end;
@@ -113,6 +117,9 @@ function UpdateInternal3(self, Player)
 	local joinframe = frame:GetChild('JoinFrame');
 	local smallframe = frame:GetChild('SmallFrame');
 	local bigframe = frame:GetChild('BigFrame');
+	local caltext = frame:GetChild('CaloriesText');
+	-- Hidden unless a local profile ends up selected below.
+	caltext:visible(false);
 
 	if GAMESTATE:IsHumanPlayer(Player) then
 		frame:visible(true);
@@ -126,7 +133,12 @@ function UpdateInternal3(self, Player)
 			local ind = SCREENMAN:GetTopScreen():GetProfileIndex(Player);
 			if ind > 0 then
 				scroller:SetDestinationItem(ind-1);
-				seltext:settext(PROFILEMAN:GetLocalProfileFromIndex(ind-1):GetDisplayName());
+				local profile = PROFILEMAN:GetLocalProfileFromIndex(ind-1);
+				seltext:settext(profile:GetDisplayName());
+				caltext:settext(string.format(Screen.String("CaloriesTodayTotal"),
+					FormatCaloriesWhole(profile:GetCaloriesBurnedToday()),
+					FormatCaloriesWhole(profile:GetTotalCaloriesBurned())));
+				caltext:visible(true);
 			else
 				if SCREENMAN:GetTopScreen():SetProfileIndex(Player, 1) then
 					scroller:SetDestinationItem(0);
