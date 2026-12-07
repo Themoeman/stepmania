@@ -1020,6 +1020,7 @@ void Profile::swap(Profile& other)
 	SWAP_STR_MEMBER(m_mapDayToCaloriesBurned);
 	SWAP_GENERAL(m_pOtherMachinesStats);
 	SWAP_GENERAL(m_bPerMachineStatsUnreadable);
+	SWAP_STR_MEMBER(m_vPendingWorkoutLog);
 #undef SWAP_STR_MEMBER
 #undef SWAP_GENERAL
 #undef SWAP_ARRAY
@@ -1741,6 +1742,9 @@ bool Profile::SaveAllToDir( RString sDir, bool bSignData ) const
 
 	bool bSaved = SaveStatsXmlToDir( sDir, bSignData );
 
+	if( !IsMachine() )
+		SaveWorkoutLogToDir( sDir );
+
 	SaveStatsWebPageToDir( sDir );
 
 	// Empty directories if none exist.
@@ -1879,6 +1883,49 @@ bool Profile::SavePerMachineStatsToDir( RString sDir ) const
 	RString sStray = sBase + (g_bProfileDataCompress? ".xml":".xml.gz");
 	if( FILEMAN->IsAFile(sStray) )
 		FILEMAN->Remove( sStray );
+	return true;
+}
+
+void Profile::AddWorkoutLogEntry( const RString &sJsonLine )
+{
+	m_vPendingWorkoutLog.push_back( sJsonLine );
+}
+
+bool Profile::SaveWorkoutLogToDir( const RString &sDir ) const
+{
+	if( m_vPendingWorkoutLog.empty() )
+		return true;
+
+	const RString fn = sDir + "Workouts-" + GetPerMachineStatsId() + ".jsonl";
+
+	// Keep what's already there and add the new lines at the end.
+	RString sExisting;
+	if( FILEMAN->IsAFile(fn) )
+	{
+		RageFile in;
+		if( !in.Open(fn, RageFile::READ) || in.Read(sExisting) < 0 )
+		{
+			// Don't overwrite a log we couldn't read; try again next save.
+			LOG->Warn( "Couldn't read workout log %s; keeping %i entries for the next save.",
+				fn.c_str(), (int)m_vPendingWorkoutLog.size() );
+			return false;
+		}
+		if( !sExisting.empty() && sExisting.Right(1) != "\n" )
+			sExisting += "\n";
+	}
+
+	RString sOut = sExisting;
+	for( RString const &line : m_vPendingWorkoutLog )
+		sOut += line + "\n";
+
+	RageFile out;
+	if( !out.Open(fn, RageFile::WRITE) || out.Write(sOut) != (int)sOut.size() || out.Flush() == -1 )
+	{
+		LOG->Warn( "Couldn't write workout log %s; keeping %i entries for the next save.",
+			fn.c_str(), (int)m_vPendingWorkoutLog.size() );
+		return false;
+	}
+	m_vPendingWorkoutLog.clear();
 	return true;
 }
 
