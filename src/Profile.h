@@ -462,6 +462,15 @@ public:
 	// Saving would then overwrite it with incomplete data, so it is refused.
 	bool m_bPerMachineStatsUnreadable = false;
 
+	/* Workout log, for syncing to phone fitness apps (see
+	 * Utils/HealthConnectSync). Each finished song adds one JSON line here;
+	 * on save the lines are appended to "Workouts-<machine id>.jsonl" in the
+	 * profile folder and cleared. One file per machine, like the stats
+	 * files, so synced folders never have two writers for one file. */
+	void AddWorkoutLogEntry( const RString &sJsonLine );
+	bool SaveWorkoutLogToDir( const RString &sDir ) const;
+	mutable std::vector<RString> m_vPendingWorkoutLog;
+
 	static RString MakeUniqueFileNameNoExtension( RString sDir, RString sFileNameBeginning );
 	static RString MakeFileNameNoExtension( RString sFileNameBeginning, int iIndex );
 

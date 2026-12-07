@@ -18,15 +18,106 @@
 #include "PlayerOptions.h"
 #include "PlayerState.h"
 #include "Player.h"
+#include "Course.h"
 
 #include <cmath>
 #include <cstddef>
+#include <ctime>
 #include <vector>
 
 
 StatsManager*	STATSMAN = nullptr;	// global object accessible from anywhere in the program
 
 void AddPlayerStatsToProfile( Profile *pProfile, const StageStats &ss, PlayerNumber pn );
+
+// Escapes a string for use inside JSON double quotes. Non-ASCII UTF-8
+// bytes pass through unchanged, which JSON allows.
+static RString JsonEscape( const RString &s )
+{
+	RString out;
+	out.reserve( s.size() + 8 );
+	for( unsigned char c : s )
+	{
+		switch( c )
+		{
+		case '"':  out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if( c < 0x20 )
+				out += ssprintf( "\\u%04x", c );
+			else
+				out += (char)c;
+		}
+	}
+	return out;
+}
+
+// Seconds to add to UTC to get local time, right now.
+static long LocalUtcOffsetSeconds( std::time_t now )
+{
+	std::tm local = *std::localtime( &now );
+	std::tm utc = *std::gmtime( &now );
+	utc.tm_isdst = local.tm_isdst;
+	return (long)std::difftime( std::mktime(&local), std::mktime(&utc) );
+}
+
+/* Adds one workout entry per human player with a saved profile to that
+ * profile's workout log, for syncing to phone fitness apps. Called when a
+ * stage's stats are committed, i.e. right as gameplay ends. */
+static void AddWorkoutLogEntries( const StageStats *pSS )
+{
+	if( pSS->m_bUsedAutoplay )
+		return;
+	const float fSeconds = pSS->m_fGameplaySeconds;
+	if( fSeconds < 1.0f )
+		return;
+
+	const std::time_t tEnd = std::time( nullptr );
+	const std::time_t tStart = tEnd - (std::time_t)std::lround( fSeconds );
+	const long iOffset = LocalUtcOffsetSeconds( tEnd );
+	const RString sMachine = Profile::GetPerMachineStatsId();
+
+	RString sTitle;
+	const Course *pCourse = GAMESTATE->m_pCurCourse.Get();
+	if( GAMESTATE->IsCourseMode() && pCourse != nullptr )
+		sTitle = pCourse->GetDisplayFullTitle();
+	else if( !pSS->m_vpPlayedSongs.empty() && pSS->m_vpPlayedSongs.back() != nullptr )
+		sTitle = pSS->m_vpPlayedSongs.back()->GetDisplayFullTitle();
+
+	FOREACH_HumanPlayer( pn )
+	{
+		if( !PROFILEMAN->IsPersistentProfile(pn) )
+			continue;
+		const PlayerStageStats &pss = pSS->m_player[pn];
+		const int iSteps = (int)pss.m_iNumControllerSteps;
+		// A song with no steps pressed isn't exercise.
+		if( iSteps < 1 )
+			continue;
+
+		RString sDifficulty;
+		int iMeter = 0;
+		if( !pss.m_vpPossibleSteps.empty() && pss.m_vpPossibleSteps.back() != nullptr )
+		{
+			const Steps *pSteps = pss.m_vpPossibleSteps.back();
+			sDifficulty = DifficultyToString( pSteps->GetDifficulty() );
+			iMeter = pSteps->GetMeter();
+		}
+
+		RString sLine = ssprintf(
+			"{\"id\":\"%s-%lld-P%d\",\"machine\":\"%s\",\"start\":%lld,\"end\":%lld,"
+			"\"zoneOffset\":%ld,\"calories\":%.3f,\"steps\":%d,"
+			"\"title\":\"%s\",\"difficulty\":\"%s\",\"meter\":%d,\"grade\":\"%s\"}",
+			JsonEscape(sMachine).c_str(), (long long)tEnd, (int)pn + 1,
+			JsonEscape(sMachine).c_str(), (long long)tStart, (long long)tEnd,
+			iOffset, pss.m_fCaloriesBurned, iSteps,
+			JsonEscape(sTitle).c_str(), JsonEscape(sDifficulty).c_str(), iMeter,
+			JsonEscape(GradeToString(pss.GetGrade())).c_str() );
+		PROFILEMAN->GetProfile(pn)->AddWorkoutLogEntry( sLine );
+	}
+}
 XNode* MakeRecentScoreNode( const StageStats &ss, Trail *pTrail, const PlayerStageStats &pss, MultiPlayer mp );
 Preference<bool> g_PadmissEnabled("MemoryCardPadmissEnabled", false);
 
@@ -210,6 +301,8 @@ void StatsManager::CommitStatsToProfiles( const StageStats *pSS )
 		float fCaloriesBurned	= pSS->m_player[pn].m_fCaloriesBurned;
 		PROFILEMAN->AddStepTotals( pn, iNumTapsAndHolds, iNumJumps, iNumHolds, iNumRolls, iNumMines, iNumHands, iNumLifts, fCaloriesBurned );
 	}
+
+	AddWorkoutLogEntries( pSS );
 
 	// Update profile stats
 	Profile* pMachineProfile = PROFILEMAN->GetMachineProfile();
