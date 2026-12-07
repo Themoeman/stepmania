@@ -340,6 +340,13 @@ void GameLoop::RunGameLoop()
 	}
 
 	// If we ended mid-game, finish up.
+	// Player profiles are normally saved on ScreenProfileSave, after the
+	// results screen. Save them here too, so plays already finished aren't
+	// lost when the game is closed before reaching that screen (for example
+	// straight from the results screen). Guests and CPU players are skipped
+	// by SavePlayerProfile, and profiles that were unloaded at the end of a
+	// game aren't persistent any more, so nothing is written for them.
+	GAMESTATE->SavePlayerProfiles();
 	GAMESTATE->SaveLocalData();
 
 	if( ChangeAppPri() )
