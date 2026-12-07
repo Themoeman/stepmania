@@ -14,8 +14,9 @@ the game can't write to it directly. Instead:
    profile is saved, to `Workouts-<machine id>.jsonl` in the profile
    folder. Each computer writes its own file, like the per-machine stats
    files.
-2. Your sync tool (OneDrive, Dropbox, …) copies the profile folder to your
-   phone's cloud storage.
+2. **Google Drive** (or whichever tool syncs your profile folder; see
+   `Docs/Userdocs/ProfileStatsSync.md`) makes those files reachable from
+   your phone.
 3. **This app** reads those logs through Android's file picker and writes
    each song to Health Connect as:
    - an **exercise session** of type *Dancing*, titled "StepMania: <song>"
@@ -49,13 +50,17 @@ with no arrows stepped on, aren't logged.
    CI builds are signed with a temporary debug key, so installing a newer
    build over an older one can fail with "App not installed". If so,
    uninstall the old one first. What's already in Health Connect stays.
-3. **The OneDrive app** (or your sync tool's app) must be installed and
-   signed in, so its folders show up in the file picker.
+3. **The Google Drive app** must be installed on the phone and signed in
+   with the same account as your PCs, so its folders show up in the file
+   picker.
 
 ## Use
 
-1. **Choose StepMania folder:** pick `StepMania/LocalProfiles` in OneDrive,
-   or a single profile folder inside it.
+1. **Choose StepMania folder:** in the picker, open **Google Drive** and
+   pick `My Drive/StepMania/LocalProfiles`, or a single profile folder
+   inside it, then tap **Use this folder**. (Not yet confirmed: if Google
+   Drive can't be chosen as a folder here, the app needs a "choose files"
+   option instead; please report it.)
 2. **Allow Health Connect access:** approve sessions and active calories
    (and steps, if you ticked that box).
 3. **Sync now.** The screen shows how many songs, calories and minutes were
