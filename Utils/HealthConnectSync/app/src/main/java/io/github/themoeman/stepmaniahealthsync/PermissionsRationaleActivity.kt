@@ -20,6 +20,9 @@ class PermissionsRationaleActivity : ComponentActivity() {
                     "• The active calories StepMania calculated for that song.\n" +
                     "• Optionally, the number of arrows you stepped on, as steps.\n\n" +
                     "The data comes from the workout logs StepMania writes into the profile folder you choose. " +
+                    "After each sync the app writes a small status file (HealthSync-status.json) to that " +
+                    "same folder, with the time, how many songs were synced, and this phone's model and " +
+                    "Android version, so the result can be checked from a computer. " +
                     "Nothing is sent anywhere else, and the app has no internet access of its own."
             })
         })

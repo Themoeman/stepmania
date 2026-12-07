@@ -27,6 +27,9 @@ the game can't write to it directly. Instead:
 Each record has a fixed ID based on the song's log entry, so syncing the
 same songs again never creates duplicates.
 
+After each sync it also writes a small `HealthSync-status.json` into the
+same folder, so you can check the result from your PC (see below).
+
 ## Log format
 
 One JSON object per line:
@@ -69,6 +72,47 @@ with no arrows stepped on, aren't logged.
 
 The log is written when your profile is saved, so press Start past the
 results screen before quitting StepMania.
+
+## Checking a sync from your PC
+
+After every sync, manual or automatic, the app writes
+`HealthSync-status.json` into the folder you chose, which syncs back to
+your PC. StepMania ignores it. For example:
+
+```json
+{
+  "app": "StepMania Health Sync",
+  "appVersion": "1.1",
+  "time": "2026-12-07T10:15:02.123-08:00",
+  "trigger": "manual",
+  "result": "synced",
+  "message": "Synced 2 songs: 14.3 kcal, 2 min.",
+  "logFilesFound": 1,
+  "logEntriesFound": 2,
+  "songsSyncedThisRun": 2,
+  "caloriesSyncedThisRun": 14.262,
+  "secondsSyncedThisRun": 134,
+  "songsInHealthConnectTotal": 2,
+  "includeSteps": false,
+  "autoSync": false,
+  "healthConnect": "available",
+  "permissionsGranted": true,
+  "android": 35,
+  "device": "Google Pixel 8"
+}
+```
+
+`result` is `synced`, `up_to_date`, `no_logs` or `error` (with the reason
+in `message`). On Windows:
+
+```powershell
+Get-Content "G:\My Drive\StepMania\LocalProfiles\HealthSync-status.json"
+```
+
+The app needs write access to the folder for this, which it asks for
+when you choose the folder. If you chose the folder with version 1.0 of
+the app, choose it again. If the status file can't be written, syncing
+still works, and the app's status line says why.
 
 ## Build locally
 
