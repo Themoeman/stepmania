@@ -309,49 +309,58 @@ for ip, p in ipairs(GAMESTATE:GetHumanPlayers()) do
 		};
 	end;
 	
-	-- Calories: this song, plus today's total for a saved profile. The
-	-- profile already includes this song by the time this screen shows.
-	local calorie_row = #eval_radar.Types + 1
-	eval_parts[#eval_parts+1] = Def.ActorFrame {
-		InitCommand=function(self)
-			self:x(_screen.cx + (grade_parts_offs))
-			self:y((_screen.cy + 104 - 32) + (calorie_row-1)*32)
-		end;
-		OnCommand=function(self)
-			self:diffusealpha(0):sleep(0.1 * calorie_row):decelerate(0.5):diffusealpha(1)
-		end;
-		OffCommand=function(self)
-			self:sleep(0.13 * calorie_row):decelerate(0.6):diffusealpha(0)
-		end;
-		Def.Quad {
-			InitCommand=cmd(zoomto,190,28;diffuse,color("#fce1a1");diffusealpha,0.4);
-		};
-		Def.BitmapText {
-			Font = "Common Condensed",
-			InitCommand=cmd(zoom,0.8;x,-80;horizalign,left;diffuse,color("0,0,0,0.75");shadowlength,1),
-			BeginCommand=function(self)
-				self:settext(THEME:GetString("ScreenEvaluation", "Calories") .. ":")
-			end
-		};
-		Def.BitmapText {
-			Font = "_overpass 36px",
-			InitCommand=cmd(zoom,0.5;x,83;horizalign,right;maxwidth,240;diffuse,ColorDarkTone(PlayerColor(p));shadowlength,1),
-			BeginCommand=function(self)
-				local song_cals = STATSMAN:GetCurStageStats():GetPlayerStageStats(p):GetCaloriesBurned()
-				local text = FormatCaloriesSong(song_cals)
-				if PROFILEMAN:IsPersistentProfile(p) then
-					local today = PROFILEMAN:GetProfile(p):GetCaloriesBurnedToday()
-					text = text .. "  " .. string.format(THEME:GetString("ScreenEvaluation", "CaloriesToday"), FormatCaloriesWhole(today))
+	-- Calories, as rows in the same style as Holds/Rolls/etc. above:
+	-- this song, then today's total for a saved profile. The profile
+	-- already includes this song by the time this screen shows.
+	local calorie_rows = {
+		{
+			label = THEME:GetString("ScreenEvaluation", "Calories"),
+			value = FormatCaloriesSong(STATSMAN:GetCurStageStats():GetPlayerStageStats(p):GetCaloriesBurned()),
+		},
+	}
+	if PROFILEMAN:IsPersistentProfile(p) then
+		calorie_rows[#calorie_rows+1] = {
+			label = THEME:GetString("ScreenEvaluation", "CaloriesToday"),
+			value = FormatCaloriesWhole(PROFILEMAN:GetProfile(p):GetCaloriesBurnedToday()),
+		}
+	end
+	for j, row in ipairs(calorie_rows) do
+		local i = #eval_radar.Types + j
+		eval_parts[#eval_parts+1] = Def.ActorFrame {
+			InitCommand=function(self)
+				self:x(_screen.cx + (grade_parts_offs))
+				self:y((_screen.cy + 104 - 32) + (i-1)*32)
+			end;
+			OnCommand=function(self)
+				self:diffusealpha(0):sleep(0.1 * i):decelerate(0.5):diffusealpha(1)
+			end;
+			OffCommand=function(self)
+				self:sleep(0.13 * i):decelerate(0.6):diffusealpha(0)
+			end;
+			Def.Quad {
+				InitCommand=cmd(zoomto,190,28;diffuse,color("#fce1a1");diffusealpha,0.4);
+			};
+			Def.BitmapText {
+				Font = "Common Condensed",
+				InitCommand=cmd(zoom,0.8;x,-80;horizalign,left;maxwidth,140;diffuse,color("0,0,0,0.75");shadowlength,1),
+				BeginCommand=function(self)
+					self:settext(row.label .. ":")
 				end
-				self:settext(text)
-			end
+			};
+			Def.BitmapText {
+				Font = "_overpass 36px",
+				InitCommand=cmd(zoom,0.5;x,83;horizalign,right;maxwidth,100;diffuse,ColorDarkTone(PlayerColor(p));shadowlength,1),
+				BeginCommand=function(self)
+					self:settext(row.value)
+				end
+			};
 		};
-	};
+	end
 
 	-- Options
 	eval_parts[#eval_parts+1] = Def.BitmapText {
 		Font = "Common Condensed",
-		InitCommand=cmd(horizalign,center;vertalign,top;x,_screen.cx + (grade_parts_offs);y,(_screen.cy+196+43+32);wrapwidthpixels,240;diffuse,ColorDarkTone(PlayerColor(p));zoom,0.75;shadowlength,1),
+		InitCommand=cmd(horizalign,center;vertalign,top;x,_screen.cx + (grade_parts_offs);y,(_screen.cy+196+43+32*#calorie_rows);wrapwidthpixels,240;diffuse,ColorDarkTone(PlayerColor(p));zoom,0.75;shadowlength,1),
 		OnCommand=function(self)
 			self:settext(GAMESTATE:GetPlayerState(p):GetPlayerOptionsString(0))
 			self:diffusealpha(0):sleep(0.8):decelerate(0.6):diffusealpha(1)
